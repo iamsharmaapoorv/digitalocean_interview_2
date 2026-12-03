@@ -1,0 +1,34 @@
+name: jobq
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: jobq
+      POSTGRES_PASSWORD: jobq
+      POSTGRES_DB: jobq
+    ports:
+      - "127.0.0.1:${JOBQ_PG_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jobq -d jobq"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # Runs the test suite against a separate database on the same Postgres server.
+  test:
+    profiles: ["test"]
+    build:
+      context: .
+      target: dev
+    environment:
+      JOBQ_TEST_DATABASE_URL: postgresql://jobq:jobq@postgres:5432/jobq_test
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["pytest"]
+
+volumes:
+  pgdata:
