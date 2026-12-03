@@ -6,7 +6,15 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
-from jobq.domain.models import Job, JobStatus, NewJob, RetryPolicy
+from jobq.domain.models import (
+    DeadLetterEntry,
+    DeadLetterReason,
+    Job,
+    JobStatus,
+    NewJob,
+    QueueDepth,
+    RetryPolicy,
+)
 
 
 class Backoff(BaseModel):
@@ -103,3 +111,62 @@ class JobResponse(BaseModel):
             finished_at=job.finished_at,
             schedule_id=job.schedule_id,
         )
+
+
+class QueueDepthResponse(BaseModel):
+    ready: int = Field(description="Jobs a worker could start right now.")
+    scheduled: int = Field(description="Jobs waiting for their run time or a retry backoff.")
+    running: int
+    pending: int = Field(description="ready + scheduled: accepted and not yet started.")
+    dead_lettered: int = Field(description="Jobs in the dead-letter store, not requeued.")
+    oldest_ready_age_seconds: float = Field(
+        description="How long the oldest ready job has waited. Grows when workers fall behind."
+    )
+    paused: bool
+
+    @classmethod
+    def from_depth(cls, depth: QueueDepth) -> Self:
+        return cls(
+            ready=depth.ready,
+            scheduled=depth.scheduled,
+            running=depth.running,
+            pending=depth.pending,
+            dead_lettered=depth.dead_lettered,
+            oldest_ready_age_seconds=round(depth.oldest_ready_age_seconds, 3),
+            paused=depth.paused,
+        )
+
+
+class DrainResponse(BaseModel):
+    cancelled: int = Field(description="Number of waiting jobs that were cancelled.")
+
+
+class PauseResponse(BaseModel):
+    paused: bool
+
+
+class DeadLetterResponse(BaseModel):
+    id: int = Field(description="Entry id. Pass the last one received as `before` to page.")
+    reason: DeadLetterReason
+    error: str
+    attempts: int
+    dead_lettered_at: datetime
+    job: JobResponse
+
+    @classmethod
+    def from_entry(cls, entry: DeadLetterEntry) -> Self:
+        return cls(
+            id=entry.id,
+            reason=entry.reason,
+            error=entry.error,
+            attempts=entry.attempts,
+            dead_lettered_at=entry.dead_lettered_at,
+            job=JobResponse.from_job(entry.job),
+        )
+
+
+class DeadLetterListResponse(BaseModel):
+    items: list[DeadLetterResponse]
+    next_before: int | None = Field(
+        description="Pass as `before` to fetch the next page. Null on the last page."
+    )

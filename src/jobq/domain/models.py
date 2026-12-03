@@ -94,3 +94,36 @@ class Job:
     created_at: datetime
     updated_at: datetime
     finished_at: datetime | None
+
+
+@dataclass(frozen=True)
+class QueueDepth:
+    """A snapshot of the work the queue is holding."""
+
+    # Could be claimed right now.
+    ready: int
+    # Waiting for a time: a delayed job, or the backoff before a retry.
+    scheduled: int
+    running: int
+    # In the dead-letter store, not yet requeued.
+    dead_lettered: int
+    # How long the oldest ready job has been waiting. Zero when nothing is ready.
+    oldest_ready_age_seconds: float
+    paused: bool
+
+    @property
+    def pending(self) -> int:
+        """Everything accepted and not yet started."""
+        return self.ready + self.scheduled
+
+
+@dataclass(frozen=True)
+class DeadLetterEntry:
+    """An entry in the dead-letter store, with the job it belongs to."""
+
+    id: int
+    job: Job
+    reason: DeadLetterReason
+    error: str
+    attempts: int
+    dead_lettered_at: datetime

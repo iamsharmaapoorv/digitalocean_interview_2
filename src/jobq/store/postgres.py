@@ -18,10 +18,12 @@ from psycopg_pool import AsyncConnectionPool
 
 from jobq.domain.models import (
     AttemptOutcome,
+    DeadLetterEntry,
     DeadLetterReason,
     Job,
     JobStatus,
     NewJob,
+    QueueDepth,
     RetryPolicy,
 )
 from jobq.domain.retry import DeadLetter, FailureDecision
@@ -171,6 +173,47 @@ WHERE status = 'running' AND lease_expires_at < now()
 ORDER BY lease_expires_at
 LIMIT %(limit)s
 FOR UPDATE SKIP LOCKED
+"""
+
+_DEPTH: LiteralString = """
+SELECT
+    count(*) FILTER (WHERE status <> 'running' AND run_at <= now()) AS ready,
+    count(*) FILTER (WHERE status <> 'running' AND run_at > now()) AS scheduled,
+    count(*) FILTER (WHERE status = 'running') AS running,
+    COALESCE(extract(epoch FROM now() - min(run_at) FILTER (
+        WHERE status <> 'running' AND run_at <= now())), 0)::float8 AS oldest_ready_age_seconds,
+    (SELECT count(*) FROM dead_letters WHERE requeued_at IS NULL) AS dead_lettered,
+    (SELECT paused FROM queue_control) AS paused
+FROM jobs
+WHERE status IN ('queued', 'failed', 'running')
+"""
+
+# Cancels waiting jobs in batches, so draining a deep queue never holds one long lock.
+# The cutoff makes the drain finite even while new jobs keep arriving. Jobs a worker is
+# claiming at this instant are skipped: they are about to run.
+_DRAIN_BATCH: LiteralString = """
+WITH batch AS (
+    SELECT id FROM jobs
+    WHERE status IN ('queued', 'failed')
+      AND created_at <= %(cutoff)s
+      AND (%(type)s::text IS NULL OR type = %(type)s)
+    LIMIT %(batch_size)s
+    FOR UPDATE SKIP LOCKED
+)
+UPDATE jobs j
+SET status = 'cancelled', finished_at = now(), updated_at = now()
+FROM batch
+WHERE j.id = batch.id
+"""
+
+_LIST_DEAD_LETTERS: LiteralString = """
+SELECT d.id AS dead_letter_id, d.reason, d.error, d.attempts, d.dead_lettered_at, j.*
+FROM dead_letters d
+JOIN jobs j ON j.id = d.job_id
+WHERE d.requeued_at IS NULL
+  AND (%(before)s::bigint IS NULL OR d.id < %(before)s)
+ORDER BY d.id DESC
+LIMIT %(limit)s
 """
 
 _REQUEUE_DEAD_LETTER: LiteralString = """
@@ -359,6 +402,58 @@ class PostgresJobStore:
             await cur.execute(_REQUEUE_DEAD_LETTER, {"job_id": job_id})
             row = await cur.fetchone()
         return _job_from_row(row) if row is not None else None
+
+    async def list_dead_letters(
+        self, limit: int = 50, before: int | None = None
+    ) -> list[DeadLetterEntry]:
+        """Dead-lettered jobs that have not been requeued, newest first.
+
+        To page, pass the `id` of the last entry received as `before`.
+        """
+        async with self._cursor() as cur:
+            await cur.execute(_LIST_DEAD_LETTERS, {"limit": limit, "before": before})
+            rows = await cur.fetchall()
+        return [
+            DeadLetterEntry(
+                id=row["dead_letter_id"],
+                job=_job_from_row(row),
+                reason=DeadLetterReason(row["reason"]),
+                error=row["error"],
+                attempts=row["attempts"],
+                dead_lettered_at=row["dead_lettered_at"],
+            )
+            for row in rows
+        ]
+
+    async def depth(self) -> QueueDepth:
+        async with self._cursor() as cur:
+            await cur.execute(_DEPTH)
+            row = await cur.fetchone()
+        assert row is not None  # an aggregate without GROUP BY always returns one row
+        return QueueDepth(**row)
+
+    async def drain(self, job_type: str | None = None, batch_size: int = 1000) -> int:
+        """Cancel every job that is waiting to run, optionally only those of one type.
+
+        Running jobs are left to finish. Returns the number of jobs cancelled.
+        """
+        cancelled = 0
+        async with self._cursor() as cur:
+            await cur.execute("SELECT now() AS cutoff")
+            row = await cur.fetchone()
+            assert row is not None
+            params = {"cutoff": row["cutoff"], "type": job_type, "batch_size": batch_size}
+            while True:
+                await cur.execute(_DRAIN_BATCH, params)
+                cancelled += cur.rowcount
+                if cur.rowcount < batch_size:
+                    return cancelled
+
+    async def set_paused(self, paused: bool) -> None:
+        """Stop or resume handing out jobs. Submissions are still accepted while paused,
+        and jobs that are already running finish normally."""
+        async with self._cursor() as cur:
+            await cur.execute("UPDATE queue_control SET paused = %s, updated_at = now()", (paused,))
 
     # -- internals ------------------------------------------------------------------
 

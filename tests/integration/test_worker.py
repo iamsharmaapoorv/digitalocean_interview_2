@@ -194,6 +194,22 @@ async def test_two_workers_share_the_queue_and_run_every_job_exactly_once(
     assert first.worker_id != second.worker_id
 
 
+async def test_a_paused_queue_holds_jobs_until_it_is_resumed(
+    store: PostgresJobStore, make_worker: MakeWorker
+) -> None:
+    await store.set_paused(True)
+    job = await enqueue(store, "echo")
+
+    async with running(make_worker()):
+        await asyncio.sleep(0.2)  # many poll intervals
+        held = await store.get(job.id)
+        assert held is not None
+        assert held.status is JobStatus.QUEUED
+
+        await store.set_paused(False)
+        await wait_for_status(store, job.id, JobStatus.SUCCEEDED)
+
+
 # -- rainy day: failures, retries, timeouts, dead letters -----------------------------
 
 
