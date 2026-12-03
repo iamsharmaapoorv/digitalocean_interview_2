@@ -76,24 +76,18 @@ jobs:
                     | select(.name == "worker") | .instance_count][0] // 1')
           sed -i -E "s/^( +instance_count: )[0-9]+( # worker-count)/\1${count}\2/" .do/app.yaml
           grep -n "worker-count" .do/app.yaml
-      # Creates the app on first run and updates it afterwards. App Platform builds the
-      # image, runs the migrate job, then replaces instances one by one, and keeps the
-      # previous deployment if the new one fails its health checks.
+      # App Platform builds the image, runs the migrate job, then replaces instances one
+      # by one, and keeps the previous deployment if the new one fails its health checks.
       - name: Deploy to App Platform
         id: deploy
-        uses: digitalocean/app_action/deploy@cc55bc9b848d25f9c1c9f831cf843fbab3fbfb15 # v2.0.11
         env:
+          DIGITALOCEAN_ACCESS_TOKEN: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
           JOBQ_API_KEY: ${{ secrets.JOBQ_API_KEY }}
-        with:
-          token: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
-          project_id: 96f9f1b0-1dbc-4753-8d88-d525ef21bb60 # the apoorv-jobq project
-          print_build_logs: true
-          print_deploy_logs: true
+        run: echo "url=$(scripts/deploy.sh)" >> "$GITHUB_OUTPUT"
       - name: Smoke test the live deployment
         env:
           JOBQ_API_KEY: ${{ secrets.JOBQ_API_KEY }}
-          APP: ${{ steps.deploy.outputs.app }}
+          URL: ${{ steps.deploy.outputs.url }}
         run: |
-          url=$(jq -r '.default_ingress // .live_url' <<<"$APP")
-          echo "Deployed to $url" >> "$GITHUB_STEP_SUMMARY"
-          python3 scripts/smoke.py "$url"
+          echo "Deployed to $URL" >> "$GITHUB_STEP_SUMMARY"
+          python3 scripts/smoke.py "$URL"
