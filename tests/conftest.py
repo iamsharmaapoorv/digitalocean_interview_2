@@ -6,16 +6,23 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
+import httpx
 import psycopg
 import pytest
+from fastapi import FastAPI
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.rows import dict_row
+from pydantic import SecretStr
 
+from jobq.api.app import create_app
+from jobq.config import Settings
+from jobq.handlers.registry import HandlerRegistry, load_registry
 from jobq.store.migrate import apply_migrations, load_migrations
 from jobq.store.postgres import PostgresJobStore
 
 MIGRATIONS_DIR = Path(__file__).parent.parent / "migrations"
+API_KEY = "test-api-key"
 
 
 def _create_database_if_missing(url: str) -> None:
@@ -74,3 +81,30 @@ async def store(database_url: str, db: Database) -> AsyncIterator[PostgresJobSto
     await job_store.open(wait=True)
     yield job_store
     await job_store.close()
+
+
+@pytest.fixture
+def registry() -> HandlerRegistry:
+    return load_registry(["jobq.handlers.builtin"])
+
+
+@pytest.fixture
+def settings(database_url: str) -> Settings:
+    return Settings(database_url=database_url, api_key=SecretStr(API_KEY), max_body_bytes=4096)
+
+
+@pytest.fixture
+def app(settings: Settings, store: PostgresJobStore, registry: HandlerRegistry) -> FastAPI:
+    # The store fixture is already open, and the test transport does not run the app's
+    # lifespan, so the pool is opened and closed exactly once, by the fixture.
+    return create_app(settings, store, registry)
+
+
+@pytest.fixture
+async def client(app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
+    """An HTTP client that talks to the app in-process and sends the API key."""
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://jobq.test", headers={"X-API-Key": API_KEY}
+    ) as http:
+        yield http

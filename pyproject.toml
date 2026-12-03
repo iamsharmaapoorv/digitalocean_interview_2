@@ -16,6 +16,7 @@ dependencies = [
 ]
 
 [project.scripts]
+jobq-api = "jobq.api.main:main"
 jobq-migrate = "jobq.store.migrate:main"
 
 [dependency-groups]
@@ -52,3 +53,5 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "ASYNC", "RUF"]
 python_version = "3.12"
 strict = true
 files = ["src"]
+# Teaches mypy that Settings() reads its fields from the environment.
+plugins = ["pydantic.mypy"]

@@ -30,6 +30,24 @@ services:
         condition: service_healthy
     command: ["jobq-migrate"]
 
+  api:
+    image: jobq:local
+    environment:
+      JOBQ_DATABASE_URL: postgresql://jobq:jobq@postgres:5432/jobq
+      JOBQ_API_KEY: ${JOBQ_API_KEY:-dev-key}
+    ports:
+      - "127.0.0.1:${JOBQ_API_PORT:-8080}:8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/readyz', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+    command: ["jobq-api"]
+
   # Runs the test suite against a separate database on the same Postgres server.
   test:
     profiles: ["test"]
