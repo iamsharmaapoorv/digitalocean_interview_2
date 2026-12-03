@@ -122,12 +122,14 @@ Repository secrets used: `DIGITALOCEAN_ACCESS_TOKEN`, `JOBQ_API_KEY`.
 
 - *API tier:* App Platform adds instances when requests per second per instance pass 50.
 - *Worker tier:* App Platform cannot autoscale a component that takes no requests, so
-  `scripts/autoscale.py` does it. Every five minutes
+  `scripts/autoscale.py` does it. Every minute
   (`.github/workflows/autoscale.yml`) it reads `/v1/queue/stats`, computes how many
   workers would clear the backlog in a minute at 70% utilization (`src/jobq/scaling.py`,
   a pure function with unit tests), and changes only the worker's instance count. It
   scales up at once and down one step at a time after a 15-minute cooldown. GitHub's
-  cron is best-effort, so the reaction time is five to ten minutes.
+  cron is best-effort (and has not been reliable on this repo so far), so a check can
+  be late; the workflow can also be run by hand. A new worker then takes about a
+  minute to start.
 
 What absorbs a spike before more workers arrive:
 

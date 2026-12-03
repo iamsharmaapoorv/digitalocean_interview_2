@@ -5,7 +5,7 @@ that takes no requests. This script is that signal: it reads the queue's own sta
 asks `jobq.scaling` how many workers they call for, and changes only the worker's
 instance count. The API tier is left alone, which is the point: the two scale separately.
 
-Run by .github/workflows/autoscale.yml every few minutes, or by hand:
+Run by .github/workflows/autoscale.yml every minute, or by hand:
 
     DIGITALOCEAN_ACCESS_TOKEN=... JOBQ_API_KEY=... PYTHONPATH=src python scripts/autoscale.py
 

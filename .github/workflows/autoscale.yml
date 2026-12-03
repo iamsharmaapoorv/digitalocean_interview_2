@@ -1,8 +1,11 @@
 name: Autoscale workers
 
 # Scales the worker component on queue backlog, independently of the API tier.
-# GitHub runs scheduled workflows on a best-effort basis: a run can start minutes late
-# under load. The queue absorbs the wait, and the 429 admission limit bounds it.
+#
+# The backlog is checked once a minute. GitHub starts a scheduled workflow at most every
+# five minutes, so each scheduled run makes five checks a minute apart, and the next run
+# takes over from there. GitHub schedules are best-effort: a run can start late. The
+# queue absorbs the wait, and the 429 admission limit bounds it.
 on:
   schedule:
     - cron: "*/5 * * * *"
@@ -24,7 +27,7 @@ jobs:
   scale:
     name: Scale workers to the backlog
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v7
       - name: Decide and apply the worker count
@@ -33,4 +36,12 @@ jobs:
           JOBQ_API_KEY: ${{ secrets.JOBQ_API_KEY }}
           DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
           PYTHONPATH: src
-        run: python3 scripts/autoscale.py
+          # A manual run checks once, so it answers at once.
+          CHECKS: ${{ github.event_name == 'schedule' && '5' || '1' }}
+        run: |
+          failed=0
+          for check in $(seq "$CHECKS"); do
+            if [ "$check" -gt 1 ]; then sleep 60; fi
+            python3 scripts/autoscale.py || failed=1
+          done
+          exit "$failed"
