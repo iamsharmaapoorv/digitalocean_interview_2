@@ -110,7 +110,8 @@ dead_letters() {
     jq -c '.items[] | {job: .job.id, type: .job.type, reason, attempts, error}'
   run "GET /v1/queue/depth"
   call GET /v1/queue/depth | jq -c '{dead_lettered}'
-  echo "to run one again: POST /v1/dead-letters/{job id}/requeue"
+  echo "to run one again, paste this with a job id from the list above:"
+  echo "  curl -X POST $JOBQ_URL/v1/dead-letters/<job id>/requeue -H 'X-API-Key: $JOBQ_API_KEY'"
 }
 
 echo "target: $JOBQ_URL"
