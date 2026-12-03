@@ -28,10 +28,11 @@ submit() {
   call POST /v1/jobs "$1" "${2:+Idempotency-Key: $2}" | jq -r .id
 }
 
-# show JOB_ID: one line with the fields that matter.
+# show JOB_ID: one line with the fields that matter. `accepted` is the job's created_at:
+# the moment the API committed it, just before answering 202.
 show() {
   call GET "/v1/jobs/$1" |
-    jq -c '{type, status, attempt, result, last_error}'
+    jq -c '{type, status, attempt, accepted: .created_at, result, last_error}'
 }
 
 # depth: the queue at a glance.
