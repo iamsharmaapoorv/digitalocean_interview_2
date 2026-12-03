@@ -1,19 +1,22 @@
 """Request and response bodies of the HTTP API."""
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Self
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
+from jobq.domain.cron import next_tick
 from jobq.domain.models import (
     DeadLetterEntry,
     DeadLetterReason,
     Job,
     JobStatus,
     NewJob,
+    NewSchedule,
     QueueDepth,
     RetryPolicy,
+    Schedule,
 )
 
 
@@ -27,6 +30,14 @@ class Backoff(BaseModel):
     jitter: bool = Field(
         default=True, description="Randomize each delay between zero and the computed value."
     )
+
+    @classmethod
+    def from_policy(cls, policy: RetryPolicy) -> Self:
+        return cls(
+            base_seconds=policy.backoff_base_seconds,
+            cap_seconds=policy.backoff_cap_seconds,
+            jitter=policy.jitter,
+        )
 
 
 class JobSpec(BaseModel):
@@ -99,11 +110,7 @@ class JobResponse(BaseModel):
             priority=job.priority,
             max_retries=job.retry.max_retries,
             timeout_seconds=job.timeout_seconds,
-            backoff=Backoff(
-                base_seconds=job.retry.backoff_base_seconds,
-                cap_seconds=job.retry.backoff_cap_seconds,
-                jitter=job.retry.jitter,
-            ),
+            backoff=Backoff.from_policy(job.retry),
             scheduled_for=job.scheduled_for,
             run_at=job.run_at,
             created_at=job.created_at,
@@ -170,3 +177,71 @@ class DeadLetterListResponse(BaseModel):
     next_before: int | None = Field(
         description="Pass as `before` to fetch the next page. Null on the last page."
     )
+
+
+class CreateScheduleRequest(JobSpec):
+    """A recurring job. Each time `cron` ticks, one job is enqueued from this template."""
+
+    name: str = Field(min_length=1, max_length=100, description="Unique name of the schedule.")
+    cron: str = Field(
+        max_length=200,
+        description="Five-field cron expression, evaluated in UTC.",
+        examples=["*/5 * * * *"],
+    )
+
+    @field_validator("cron")
+    @classmethod
+    def _cron_is_valid(cls, value: str) -> str:
+        next_tick(value, datetime.now(UTC))  # raises a ValueError that explains what is wrong
+        return value
+
+    def to_new_schedule(self) -> NewSchedule:
+        return NewSchedule(
+            name=self.name,
+            cron=self.cron,
+            type=self.type,
+            payload=self.payload,
+            priority=self.priority,
+            timeout_seconds=self.timeout_seconds,
+            retry=self.retry_policy(),
+        )
+
+
+class UpdateScheduleRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+
+
+class ScheduleResponse(BaseModel):
+    id: UUID
+    name: str
+    cron: str
+    enabled: bool
+    next_run_at: datetime = Field(description="The next tick, if the schedule is enabled.")
+    last_enqueued_at: datetime | None
+    created_at: datetime
+    type: str
+    payload: dict[str, Any]
+    priority: int
+    max_retries: int
+    timeout_seconds: float
+    backoff: Backoff
+
+    @classmethod
+    def from_schedule(cls, schedule: Schedule) -> Self:
+        return cls(
+            id=schedule.id,
+            name=schedule.name,
+            cron=schedule.cron,
+            enabled=schedule.enabled,
+            next_run_at=schedule.next_run_at,
+            last_enqueued_at=schedule.last_enqueued_at,
+            created_at=schedule.created_at,
+            type=schedule.type,
+            payload=schedule.payload,
+            priority=schedule.priority,
+            max_retries=schedule.retry.max_retries,
+            timeout_seconds=schedule.timeout_seconds,
+            backoff=Backoff.from_policy(schedule.retry),
+        )

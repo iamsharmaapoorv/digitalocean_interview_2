@@ -13,10 +13,12 @@ import random
 import socket
 import time
 from collections.abc import Awaitable, Callable, Coroutine
+from datetime import datetime
 from typing import Any, Protocol
 from uuid import uuid4
 
 from jobq.config import Settings
+from jobq.domain.cron import next_tick
 from jobq.domain.errors import PermanentError
 from jobq.domain.models import AttemptOutcome, DeadLetterReason, Job
 from jobq.domain.retry import DeadLetter, FailureDecision, decide_after_failure
@@ -49,6 +51,10 @@ class JobQueue(Protocol):
     async def reap_expired(
         self, decide: Callable[[Job], FailureDecision], limit: int = 100
     ) -> ReapResult: ...
+
+    async def enqueue_due_schedules(
+        self, next_tick: Callable[[str, datetime], datetime], limit: int = 100
+    ) -> int: ...
 
 
 def new_worker_id() -> str:
@@ -242,19 +248,30 @@ class Worker:
     # -- background chores ----------------------------------------------------------
 
     def _chores(self) -> list[Coroutine[Any, Any, None]]:
+        """Housekeeping that every worker shares, so none of it needs its own process
+        or a leader election. Row locks keep two workers off the same row."""
+        schedule: list[tuple[str, float, Callable[[], Awaitable[None]]]] = [
+            ("reap_expired_leases", self._settings.worker_reap_interval_seconds, self._reap),
+            (
+                "enqueue_due_schedules",
+                self._settings.worker_schedule_interval_seconds,
+                self._enqueue_due_schedules,
+            ),
+        ]
         return [
-            run_periodically(
-                "reap_expired_leases",
-                self._settings.worker_reap_interval_seconds,
-                self._reap,
-                self._stop,
-                self._rng,
-            )
+            run_periodically(name, interval, action, self._stop, self._rng)
+            for name, interval, action in schedule
         ]
 
+    async def _enqueue_due_schedules(self) -> None:
+        enqueued = await self._queue.enqueue_due_schedules(next_tick)
+        if enqueued:
+            logger.info(
+                "scheduled_jobs_enqueued", extra={"worker_id": self.worker_id, "jobs": enqueued}
+            )
+
     async def _reap(self) -> None:
-        """Reschedule jobs whose worker died. Every worker does this, so recovery needs
-        no dedicated process; row locks keep two reapers off the same job."""
+        """Reschedule jobs whose worker died."""
         reaped = await self._queue.reap_expired(
             lambda job: decide_after_failure(job.attempt, job.retry, self._rng)
         )

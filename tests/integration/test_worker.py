@@ -2,8 +2,7 @@
 
 import asyncio
 from collections import Counter
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from collections.abc import Callable
 from typing import Any
 from uuid import UUID
 
@@ -17,6 +16,7 @@ from jobq.store.postgres import PostgresJobStore
 from jobq.worker import runner
 from jobq.worker.runner import Worker
 from tests.conftest import Database
+from tests.support import eventually, running
 
 FAST_RETRY = RetryPolicy(
     max_retries=2, backoff_base_seconds=0.01, backoff_cap_seconds=0.05, jitter=False
@@ -43,28 +43,6 @@ def make_worker(
         return Worker(queue, registry, Settings(database_url=database_url, **tuning))
 
     return make
-
-
-@asynccontextmanager
-async def running(*workers: Worker) -> AsyncIterator[None]:
-    tasks = [asyncio.create_task(worker.run()) for worker in workers]
-    try:
-        yield
-    finally:
-        for worker in workers:
-            worker.stop()
-        await asyncio.wait_for(asyncio.gather(*tasks), timeout=10)
-
-
-async def eventually(condition: Callable[[], Awaitable[bool] | bool]) -> None:
-    async with asyncio.timeout(5):
-        while True:
-            outcome = condition()
-            if isinstance(outcome, Awaitable):
-                outcome = await outcome
-            if outcome:
-                return
-            await asyncio.sleep(0.01)
 
 
 async def wait_for_status(store: PostgresJobStore, job_id: UUID, status: JobStatus) -> Job:

@@ -42,6 +42,9 @@ class Settings(BaseSettings):
     worker_shutdown_grace_seconds: float = Field(default=25.0, ge=0)
     # How often each worker looks for jobs abandoned by a crashed worker.
     worker_reap_interval_seconds: float = Field(default=5.0, gt=0)
+    # How often each worker checks for cron schedules that are due. A tick is enqueued
+    # at most this long after its time.
+    worker_schedule_interval_seconds: float = Field(default=5.0, gt=0)
     worker_db_pool_size: int = Field(default=4, ge=1)
     worker_db_acquire_timeout_seconds: float = Field(default=10.0, gt=0)
 

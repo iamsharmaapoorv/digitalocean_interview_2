@@ -8,6 +8,7 @@ of a race simply matches zero rows.
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, LiteralString, Self
 from uuid import UUID
 
@@ -23,8 +24,10 @@ from jobq.domain.models import (
     Job,
     JobStatus,
     NewJob,
+    NewSchedule,
     QueueDepth,
     RetryPolicy,
+    Schedule,
 )
 from jobq.domain.retry import DeadLetter, FailureDecision
 
@@ -214,6 +217,37 @@ WHERE d.requeued_at IS NULL
   AND (%(before)s::bigint IS NULL OR d.id < %(before)s)
 ORDER BY d.id DESC
 LIMIT %(limit)s
+"""
+
+_INSERT_SCHEDULE: LiteralString = """
+INSERT INTO schedules (name, cron, job_type, payload, priority, max_retries, timeout_seconds,
+                       backoff_base_seconds, backoff_cap_seconds, backoff_jitter, next_run_at)
+VALUES (%(name)s, %(cron)s, %(type)s, %(payload)s, %(priority)s, %(max_retries)s,
+        %(timeout_seconds)s, %(backoff_base_seconds)s, %(backoff_cap_seconds)s,
+        %(backoff_jitter)s, %(next_run_at)s)
+ON CONFLICT (name) DO NOTHING
+RETURNING *
+"""
+
+# Locking the schedule row is what makes a tick exactly-once: of all the workers running
+# the scheduler, one gets the row, and the others skip it and later see the new next_run_at.
+_SELECT_DUE_SCHEDULES: LiteralString = """
+SELECT *, now() AS db_now FROM schedules
+WHERE enabled AND next_run_at <= now()
+ORDER BY next_run_at
+LIMIT %(limit)s
+FOR UPDATE SKIP LOCKED
+"""
+
+# The unique index on (schedule_id, scheduled_for) is a second line of defence: even a
+# scheduler bug could not enqueue the same tick twice.
+_INSERT_SCHEDULED_JOB: LiteralString = """
+INSERT INTO jobs (type, payload, priority, max_retries, timeout_seconds, backoff_base_seconds,
+                  backoff_cap_seconds, backoff_jitter, scheduled_for, run_at, schedule_id)
+SELECT job_type, payload, priority, max_retries, timeout_seconds, backoff_base_seconds,
+       backoff_cap_seconds, backoff_jitter, next_run_at, next_run_at, id
+FROM schedules WHERE id = %(schedule_id)s
+ON CONFLICT (schedule_id, scheduled_for) WHERE schedule_id IS NOT NULL DO NOTHING
 """
 
 _REQUEUE_DEAD_LETTER: LiteralString = """
@@ -455,6 +489,80 @@ class PostgresJobStore:
         async with self._cursor() as cur:
             await cur.execute("UPDATE queue_control SET paused = %s, updated_at = now()", (paused,))
 
+    # -- recurring jobs -------------------------------------------------------------
+
+    async def create_schedule(self, new: NewSchedule, next_run_at: datetime) -> Schedule | None:
+        """Store a schedule. Returns None if the name is already taken."""
+        params = {
+            "name": new.name,
+            "cron": new.cron,
+            "type": new.type,
+            "payload": Jsonb(new.payload),
+            "priority": new.priority,
+            "max_retries": new.retry.max_retries,
+            "timeout_seconds": new.timeout_seconds,
+            "backoff_base_seconds": new.retry.backoff_base_seconds,
+            "backoff_cap_seconds": new.retry.backoff_cap_seconds,
+            "backoff_jitter": new.retry.jitter,
+            "next_run_at": next_run_at,
+        }
+        async with self._cursor() as cur:
+            await cur.execute(_INSERT_SCHEDULE, params)
+            row = await cur.fetchone()
+        return _schedule_from_row(row) if row is not None else None
+
+    async def list_schedules(self) -> list[Schedule]:
+        async with self._cursor() as cur:
+            await cur.execute("SELECT * FROM schedules ORDER BY name")
+            return [_schedule_from_row(row) for row in await cur.fetchall()]
+
+    async def get_schedule(self, schedule_id: UUID) -> Schedule | None:
+        async with self._cursor() as cur:
+            await cur.execute("SELECT * FROM schedules WHERE id = %s", (schedule_id,))
+            row = await cur.fetchone()
+        return _schedule_from_row(row) if row is not None else None
+
+    async def set_schedule_enabled(
+        self, schedule_id: UUID, enabled: bool, next_run_at: datetime
+    ) -> Schedule | None:
+        """Switch a schedule on or off. `next_run_at` is when it next fires if enabled,
+        so re-enabling never fires a tick that passed while it was off."""
+        async with self._cursor() as cur:
+            await cur.execute(
+                "UPDATE schedules SET enabled = %s, next_run_at = %s WHERE id = %s RETURNING *",
+                (enabled, next_run_at, schedule_id),
+            )
+            row = await cur.fetchone()
+        return _schedule_from_row(row) if row is not None else None
+
+    async def delete_schedule(self, schedule_id: UUID) -> bool:
+        """Delete a schedule. Jobs it already enqueued are kept and still run."""
+        async with self._cursor() as cur:
+            await cur.execute("DELETE FROM schedules WHERE id = %s", (schedule_id,))
+            return cur.rowcount == 1
+
+    async def enqueue_due_schedules(
+        self, next_tick: Callable[[str, datetime], datetime], limit: int = 100
+    ) -> int:
+        """Enqueue one job for every schedule whose tick has come, and advance it.
+
+        `next_tick(cron, after)` computes the following tick. A schedule that fell
+        behind (no worker was running) fires once and then skips to the next tick in
+        the future, rather than replaying every tick it missed. Safe to run from every
+        worker at once. Returns the number of jobs enqueued.
+        """
+        enqueued = 0
+        async with self._transaction() as cur:
+            await cur.execute(_SELECT_DUE_SCHEDULES, {"limit": limit})
+            for due in await cur.fetchall():
+                await cur.execute(_INSERT_SCHEDULED_JOB, {"schedule_id": due["id"]})
+                enqueued += cur.rowcount
+                await cur.execute(
+                    "UPDATE schedules SET next_run_at = %s, last_enqueued_at = now() WHERE id = %s",
+                    (next_tick(due["cron"], due["db_now"]), due["id"]),
+                )
+        return enqueued
+
     # -- internals ------------------------------------------------------------------
 
     async def _retry(
@@ -522,6 +630,32 @@ def _lease_params(job: Job) -> dict[str, Any]:
     return {"job_id": job.id, "worker_id": job.locked_by, "attempt": job.attempt}
 
 
+def _schedule_from_row(row: Mapping[str, Any]) -> Schedule:
+    return Schedule(
+        id=row["id"],
+        name=row["name"],
+        cron=row["cron"],
+        type=row["job_type"],
+        payload=row["payload"],
+        priority=row["priority"],
+        timeout_seconds=row["timeout_seconds"],
+        retry=_retry_policy_from_row(row),
+        enabled=row["enabled"],
+        next_run_at=row["next_run_at"],
+        last_enqueued_at=row["last_enqueued_at"],
+        created_at=row["created_at"],
+    )
+
+
+def _retry_policy_from_row(row: Mapping[str, Any]) -> RetryPolicy:
+    return RetryPolicy(
+        max_retries=row["max_retries"],
+        backoff_base_seconds=row["backoff_base_seconds"],
+        backoff_cap_seconds=row["backoff_cap_seconds"],
+        jitter=row["backoff_jitter"],
+    )
+
+
 def _job_from_row(row: Mapping[str, Any]) -> Job:
     return Job(
         id=row["id"],
@@ -530,12 +664,7 @@ def _job_from_row(row: Mapping[str, Any]) -> Job:
         status=JobStatus(row["status"]),
         priority=row["priority"],
         timeout_seconds=row["timeout_seconds"],
-        retry=RetryPolicy(
-            max_retries=row["max_retries"],
-            backoff_base_seconds=row["backoff_base_seconds"],
-            backoff_cap_seconds=row["backoff_cap_seconds"],
-            jitter=row["backoff_jitter"],
-        ),
+        retry=_retry_policy_from_row(row),
         attempt=row["attempt"],
         scheduled_for=row["scheduled_for"],
         run_at=row["run_at"],

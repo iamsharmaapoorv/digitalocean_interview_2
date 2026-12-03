@@ -97,6 +97,35 @@ class Job:
 
 
 @dataclass(frozen=True)
+class NewSchedule:
+    """A recurring job: every time `cron` ticks, one job is enqueued from this template."""
+
+    name: str
+    cron: str
+    type: str
+    payload: dict[str, Any] = field(default_factory=dict)
+    priority: int = 5
+    timeout_seconds: float = 30.0
+    retry: RetryPolicy = field(default_factory=RetryPolicy)
+
+
+@dataclass(frozen=True)
+class Schedule:
+    id: UUID
+    name: str
+    cron: str
+    type: str
+    payload: dict[str, Any]
+    priority: int
+    timeout_seconds: float
+    retry: RetryPolicy
+    enabled: bool
+    next_run_at: datetime
+    last_enqueued_at: datetime | None
+    created_at: datetime
+
+
+@dataclass(frozen=True)
 class QueueDepth:
     """A snapshot of the work the queue is holding."""
 
