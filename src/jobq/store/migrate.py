@@ -40,6 +40,12 @@ async def apply_migrations(database_url: str, migrations: Sequence[Migration]) -
     """Apply every pending migration and return the versions that were applied."""
     applied: list[str] = []
     async with await AsyncConnection.connect(database_url) as conn, conn.transaction():
+        # Recorded in the deploy log: max_connections is the limit that the connection
+        # pools of all API and worker instances together must stay under.
+        cur = await conn.execute(
+            "SELECT current_setting('server_version'), current_setting('max_connections')"
+        )
+        logger.info("connected to PostgreSQL %s (max_connections=%s)", *await cur.fetchone() or ())
         await conn.execute("SELECT pg_advisory_xact_lock(%s)", (_ADVISORY_LOCK_KEY,))
         await conn.execute(
             "CREATE TABLE IF NOT EXISTS schema_migrations ("

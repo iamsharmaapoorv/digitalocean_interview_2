@@ -1,0 +1,138 @@
+# DigitalOcean App Platform spec. Applied by the deploy job in .github/workflows/ci.yml,
+# which substitutes ${JOBQ_API_KEY} from a GitHub Actions secret. The ${db.*} references
+# are left for App Platform to resolve.
+#
+# Three components run the same image with different commands:
+#   migrate  runs before every deployment and applies pending SQL migrations
+#   api      accepts and reports on jobs; scaled on request load
+#   worker   executes jobs; scaled on queue backlog, independently of the API
+name: apoorv-jobq
+region: blr
+
+alerts:
+  - rule: DEPLOYMENT_FAILED
+
+# A dev database: one small Postgres owned by this app, reachable only from this app.
+# For production, attach a managed cluster and a PgBouncer pool instead; see
+# "What breaks first under load" in the README.
+databases:
+  - name: db
+    engine: PG
+    version: "18"
+
+# Shared by every component.
+envs:
+  - key: JOBQ_DATABASE_URL
+    scope: RUN_TIME
+    value: ${db.DATABASE_URL}
+  - key: JOBQ_LOG_LEVEL
+    scope: RUN_TIME
+    value: INFO
+
+jobs:
+  - name: migrate
+    kind: PRE_DEPLOY
+    # CI moves the release branch to a commit only after that commit's tests have passed.
+    git:
+      repo_clone_url: https://github.com/iamsharmaapoorv/digitalocean_interview_2.git
+      branch: release
+    dockerfile_path: Dockerfile
+    run_command: jobq-migrate
+    instance_size_slug: apps-s-1vcpu-0.5gb
+    instance_count: 1
+
+services:
+  - name: api
+    git:
+      repo_clone_url: https://github.com/iamsharmaapoorv/digitalocean_interview_2.git
+      branch: release
+    dockerfile_path: Dockerfile
+    run_command: jobq-api
+    http_port: 8080
+    # The smallest size that is allowed to run more than one instance.
+    instance_size_slug: apps-s-1vcpu-1gb
+    instance_count: 2
+    envs:
+      - key: JOBQ_API_KEY
+        scope: RUN_TIME
+        type: SECRET
+        value: ${JOBQ_API_KEY}
+      # Connection budget: the database allows about 20 connections in total, shared by
+      # up to 4 API and 4 worker instances, with no pooler in front of a dev database.
+      - key: JOBQ_API_DB_POOL_SIZE
+        scope: RUN_TIME
+        value: "2"
+    # Readiness: take an instance out of rotation while it cannot reach Postgres.
+    health_check:
+      http_path: /readyz
+      initial_delay_seconds: 5
+      period_seconds: 5
+      timeout_seconds: 3
+      success_threshold: 1
+      failure_threshold: 3
+    # Liveness: restart an instance only if the process itself stops answering. It does
+    # not touch the database, so a database outage never restarts healthy containers.
+    liveness_health_check:
+      http_path: /healthz
+      initial_delay_seconds: 5
+      period_seconds: 10
+      timeout_seconds: 3
+      failure_threshold: 3
+    termination:
+      drain_seconds: 15
+      grace_period_seconds: 30
+    alerts:
+      - rule: RESTART_COUNT
+        operator: GREATER_THAN
+        value: 3
+        window: FIVE_MINUTES
+      - rule: CPU_UTILIZATION
+        operator: GREATER_THAN
+        value: 80
+        window: FIVE_MINUTES
+      - rule: MEM_UTILIZATION
+        operator: GREATER_THAN
+        value: 85
+        window: FIVE_MINUTES
+
+workers:
+  - name: worker
+    git:
+      repo_clone_url: https://github.com/iamsharmaapoorv/digitalocean_interview_2.git
+      branch: release
+    dockerfile_path: Dockerfile
+    run_command: jobq-worker
+    instance_size_slug: apps-s-1vcpu-1gb
+    instance_count: 1
+    envs:
+      - key: JOBQ_WORKER_CONCURRENCY
+        scope: RUN_TIME
+        value: "10"
+      - key: JOBQ_WORKER_DB_POOL_SIZE
+        scope: RUN_TIME
+        value: "2"
+      # Running jobs get this long to finish on SIGTERM before they are handed back.
+      # Must stay below termination.grace_period_seconds.
+      - key: JOBQ_WORKER_SHUTDOWN_GRACE_SECONDS
+        scope: RUN_TIME
+        value: "25"
+    # A worker whose event loop is stuck stops answering and is restarted; the jobs it
+    # held are recovered by the other workers once their leases expire.
+    liveness_health_check:
+      http_path: /
+      port: 8081
+      initial_delay_seconds: 10
+      period_seconds: 10
+      timeout_seconds: 3
+      failure_threshold: 3
+    termination:
+      grace_period_seconds: 40
+    alerts:
+      - rule: RESTART_COUNT
+        operator: GREATER_THAN
+        value: 3
+        window: FIVE_MINUTES
+      - rule: MEM_UTILIZATION
+        operator: GREATER_THAN
+        value: 85
+        window: FIVE_MINUTES

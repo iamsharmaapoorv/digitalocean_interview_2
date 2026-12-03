@@ -1,7 +1,8 @@
-name: CI
+name: CI/CD
 
 on:
   push:
+    branches-ignore: [release] # moved by the deploy job; never a source of changes
   pull_request:
 
 permissions:
@@ -49,3 +50,40 @@ jobs:
         run: uv run mypy
       - name: Test
         run: uv run pytest
+
+  deploy:
+    name: Deploy to DigitalOcean
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write # to move the release branch
+    steps:
+      - uses: actions/checkout@v7
+      # App Platform builds from the `release` branch. Moving it here, after the tests,
+      # means it only ever points at a commit that passed them. To roll back, re-run
+      # the workflow of an older commit.
+      - name: Point the release branch at the tested commit
+        run: git push --force origin "$GITHUB_SHA:refs/heads/release"
+      # Creates the app on first run and updates it afterwards. App Platform builds the
+      # image, runs the migrate job, then replaces instances one by one, and keeps the
+      # previous deployment if the new one fails its health checks.
+      - name: Deploy to App Platform
+        id: deploy
+        uses: digitalocean/app_action/deploy@cc55bc9b848d25f9c1c9f831cf843fbab3fbfb15 # v2.0.11
+        env:
+          JOBQ_API_KEY: ${{ secrets.JOBQ_API_KEY }}
+        with:
+          token: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
+          project_id: 96f9f1b0-1dbc-4753-8d88-d525ef21bb60 # the apoorv-jobq project
+          print_build_logs: true
+          print_deploy_logs: true
+      - name: Smoke test the live deployment
+        env:
+          JOBQ_API_KEY: ${{ secrets.JOBQ_API_KEY }}
+          APP: ${{ steps.deploy.outputs.app }}
+        run: |
+          url=$(jq -r '.default_ingress // .live_url' <<<"$APP")
+          echo "Deployed to $url" >> "$GITHUB_STEP_SUMMARY"
+          python3 scripts/smoke.py "$url"
