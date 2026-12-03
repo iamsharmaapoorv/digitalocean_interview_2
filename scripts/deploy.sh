@@ -28,27 +28,46 @@ body=$(ruby -ryaml -rjson -e \
   'puts JSON.generate({"spec" => YAML.load(STDIN.read.gsub("${JOBQ_API_KEY}", ENV.fetch("JOBQ_API_KEY")))})' \
   <.do/app.yaml)
 
-# A changed spec starts a deployment by itself. An unchanged one does not, and the new
-# commit on the release branch still has to be built, so ask for a build explicitly.
+wait_for() {
+  echo "deployment $1 started" >&2
+  while true; do
+    phase=$(api "$API/apps/$app_id/deployments/$1" | jq -r '.deployment.phase')
+    echo "  $phase" >&2
+    case "$phase" in
+      ACTIVE) return ;;
+      ERROR | CANCELED | SUPERSEDED)
+        echo "deployment ended as $phase; App Platform keeps the previous one running" >&2
+        exit 1
+        ;;
+    esac
+    sleep 15
+  done
+}
+
+# Let a deployment that is already running (the autoscaler's, say) finish first.
+running=$(api "$API/apps/$app_id" |
+  jq -r '.app.in_progress_deployment.id // .app.pending_deployment.id // empty')
+if [ -n "$running" ]; then wait_for "$running"; fi
+
+# 1. Apply the spec. A changed spec starts a deployment; an unchanged one does not.
 deployment=$(api -X PUT "$API/apps/$app_id" -d "$body" |
   jq -r '.app.pending_deployment.id // .app.in_progress_deployment.id // empty')
-if [ -z "$deployment" ]; then
-  deployment=$(api -X POST "$API/apps/$app_id/deployments" -d '{"force_build": true}' |
-    jq -r '.deployment.id')
-fi
-echo "deployment $deployment started" >&2
+if [ -n "$deployment" ]; then wait_for "$deployment"; fi
 
-while true; do
-  phase=$(api "$API/apps/$app_id/deployments/$deployment" | jq -r '.deployment.phase')
-  echo "  $phase" >&2
-  case "$phase" in
-    ACTIVE) break ;;
-    ERROR | CANCELED | SUPERSEDED)
-      echo "deployment ended as $phase; App Platform keeps the previous one running" >&2
-      exit 1
-      ;;
-  esac
-  sleep 15
-done
+# 2. A spec update reuses the image already built, so build the tested commit unless
+#    it is the one running.
+want=$(git rev-parse HEAD)
+have=$(api "$API/apps/$app_id" | jq -r '.app.active_deployment.services[0].source_commit_hash')
+if [ "$have" != "$want" ]; then
+  echo "running ${have:0:7}, building ${want:0:7}" >&2
+  wait_for "$(api -X POST "$API/apps/$app_id/deployments" -d '{"force_build": true}' |
+    jq -r '.deployment.id')"
+  have=$(api "$API/apps/$app_id" | jq -r '.app.active_deployment.services[0].source_commit_hash')
+  if [ "$have" != "$want" ]; then
+    echo "expected commit $want to be live, found $have" >&2
+    exit 1
+  fi
+fi
+echo "live commit: ${have:0:7}" >&2
 
 api "$API/apps/$app_id" | jq -r '.app.default_ingress'

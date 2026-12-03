@@ -57,6 +57,7 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    concurrency: deploy # one deployment at a time
     permissions:
       contents: write # to move the release branch
     steps:
