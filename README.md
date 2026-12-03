@@ -20,6 +20,9 @@ make lint                                 # ruff and mypy
 make down                                 # stop and delete the data
 ```
 
+`scripts/demo.sh` runs a five-step demo against it (one job, 50 jobs, a delayed job,
+5,000 jobs with the queue depth, the dead-letter store).
+
 Swagger UI is at http://localhost:8080/docs. Click **Authorize** and enter the API key
 (`dev-key` locally). Every `/v1/*` route and `/metrics` needs the `X-API-Key` header;
 `/healthz`, `/readyz` and `/healthz/backlog` do not.

@@ -22,6 +22,24 @@ source scripts/demo-lib.sh
 In Swagger (`/docs`): click **Authorize**, paste the key, then every route works. Without
 it every `/v1` route answers `401 missing or invalid API key`.
 
+## The five-step demo in one command
+
+```sh
+scripts/demo.sh        # all five steps, pausing for Enter between them
+scripts/demo.sh 4      # only one step
+```
+
+| Step | What it does | What to point at |
+| --- | --- | --- |
+| 1 | Submits one job, fetches its status at once and two seconds later. | 202 and an id immediately; `queued`, then `succeeded` with the result. |
+| 2 | Submits 50 one-second jobs, fetches all 50 statuses. | All `queued` at first, all `succeeded` a few seconds later. |
+| 3 | Submits a job with `run_at` eight seconds ahead. | `queued` until it is due, then `succeeded`. |
+| 4 | Submits 5,000 jobs, prints the queue depth every three seconds. | All 5,000 accepted; `ready` falls as the workers drain it; p50 and p95 latency at the end. |
+| 5 | Sends two jobs to the dead-letter store, then lists it. | One `permanent_error` after 1 attempt, one `retries_exhausted` after 2. |
+
+It runs against the local stack unless `JOBQ_URL` and `JOBQ_API_KEY` are set (see
+above). Locally, with two workers, the whole run takes about a minute.
+
 ## 1. The pitch (one minute)
 
 "It is a job queue where Postgres is the queue, the result store and the dead-letter
