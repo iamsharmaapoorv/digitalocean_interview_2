@@ -64,7 +64,71 @@ class JobSpec(BaseModel):
         )
 
 
+_RETRY_DEFAULTS: dict[str, Any] = {
+    "priority": 5,
+    "max_retries": 3,
+    "timeout_seconds": 30,
+    "backoff": {"base_seconds": 1, "cap_seconds": 60, "jitter": True},
+}
+
+# Request bodies offered by the interactive docs at /docs. Each one is accepted as it
+# stands (tests/integration/test_docs_examples.py posts every one of them).
+SUBMIT_JOB_EXAMPLES: dict[str, dict[str, Any]] = {
+    "echo": {
+        "summary": "Succeeds at once",
+        "value": {
+            "type": "echo",
+            "payload": {"message": "Hello from DigitalOcean"},
+            **_RETRY_DEFAULTS,
+        },
+    },
+    "retries": {
+        "summary": "Fails twice, then succeeds on the third attempt",
+        "value": {"type": "flaky", "payload": {"fail_times": 2}, **_RETRY_DEFAULTS},
+    },
+    "timeout": {
+        "summary": "Times out, is retried once, then dead-lettered",
+        "value": {
+            "type": "sleep",
+            "payload": {"seconds": 10},
+            **_RETRY_DEFAULTS,
+            "max_retries": 1,
+            "timeout_seconds": 1,
+        },
+    },
+    "permanent_failure": {
+        "summary": "Fails for good: dead-lettered without retries",
+        "value": {"type": "fail", "payload": {"permanent": True}, **_RETRY_DEFAULTS},
+    },
+    "slow": {
+        "summary": "Runs for 20 seconds (try cancelling it while it runs)",
+        "value": {"type": "sleep", "payload": {"seconds": 20}, **_RETRY_DEFAULTS},
+    },
+    "delayed": {
+        "summary": "Runs no earlier than run_at (already past here, so it runs at once)",
+        "value": {
+            "type": "echo",
+            "payload": {"message": "delayed hello"},
+            **_RETRY_DEFAULTS,
+            "run_at": "2026-01-01T00:00:00Z",
+        },
+    },
+}
+
+CREATE_SCHEDULE_EXAMPLE: dict[str, Any] = {
+    "name": "hello-every-minute",
+    "cron": "* * * * *",
+    "type": "echo",
+    "payload": {"message": "scheduled hello"},
+    **_RETRY_DEFAULTS,
+}
+
+
 class SubmitJobRequest(JobSpec):
+    model_config = ConfigDict(
+        json_schema_extra={"examples": [SUBMIT_JOB_EXAMPLES["echo"]["value"]]}
+    )
+
     run_at: AwareDatetime | None = Field(
         default=None, description="Run no earlier than this time. Must include a UTC offset."
     )
@@ -184,6 +248,8 @@ class DeadLetterListResponse(BaseModel):
 
 class CreateScheduleRequest(JobSpec):
     """A recurring job. Each time `cron` ticks, one job is enqueued from this template."""
+
+    model_config = ConfigDict(json_schema_extra={"examples": [CREATE_SCHEDULE_EXAMPLE]})
 
     name: str = Field(min_length=1, max_length=100, description="Unique name of the schedule.")
     cron: str = Field(

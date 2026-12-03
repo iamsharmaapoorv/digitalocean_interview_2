@@ -68,6 +68,9 @@ def submit_steady(
 def watch_until_drained(client: Client, interval: float) -> None:
     print(" t(s)  ready running workers  util oldest(s)  p95(s)")
     started = time.monotonic()
+    # The API caches these figures for a few seconds; a reading taken at once could
+    # predate the jobs just submitted and look like an empty queue.
+    time.sleep(6)
     while True:
         stats = client.stats()
         depth, workers, latency = stats["depth"], stats["workers"], stats["latency_seconds"]

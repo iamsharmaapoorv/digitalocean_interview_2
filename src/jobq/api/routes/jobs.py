@@ -3,10 +3,10 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Response, status
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Response, status
 
 from jobq.api.deps import DepthDep, RegistryDep, SettingsDep, StoreDep, require_api_key
-from jobq.api.schemas import JobResponse, SubmitJobRequest
+from jobq.api.schemas import SUBMIT_JOB_EXAMPLES, JobResponse, SubmitJobRequest
 from jobq.domain.models import JobStatus
 
 router = APIRouter(prefix="/v1/jobs", tags=["jobs"], dependencies=[Depends(require_api_key)])
@@ -16,7 +16,8 @@ IDEMPOTENT_REPLAY_HEADER = "Idempotent-Replayed"
 
 @router.post("", status_code=status.HTTP_202_ACCEPTED, response_model=JobResponse)
 async def submit_job(
-    body: SubmitJobRequest,
+    # The docs page offers these as a drop-down; the first is the default body.
+    body: Annotated[SubmitJobRequest, Body(openapi_examples=SUBMIT_JOB_EXAMPLES)],
     response: Response,
     store: StoreDep,
     registry: RegistryDep,

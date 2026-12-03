@@ -1,0 +1,6 @@
+{
+  "type": "echo",
+  "payload": {
+    "message": "Hello from DigitalOcean"
+  }
+}
