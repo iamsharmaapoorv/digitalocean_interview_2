@@ -17,6 +17,19 @@ services:
       timeout: 3s
       retries: 30
 
+  # Applies pending schema migrations, then exits. The API and workers wait for it.
+  migrate:
+    build:
+      context: .
+      target: runtime
+    image: jobq:local
+    environment:
+      JOBQ_DATABASE_URL: postgresql://jobq:jobq@postgres:5432/jobq
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["jobq-migrate"]
+
   # Runs the test suite against a separate database on the same Postgres server.
   test:
     profiles: ["test"]

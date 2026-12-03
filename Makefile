@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := help
 COMPOSE := docker compose
-DEV_RUN := $(COMPOSE) --profile test run --rm --build test
+DEV_RUN := $(COMPOSE) --progress quiet --profile test run --rm --build test
 
 .PHONY: help test lint fmt lock up down logs
 
@@ -14,7 +14,7 @@ lint: ## Run ruff and mypy
 	$(DEV_RUN) sh -c "ruff check . && ruff format --check . && mypy"
 
 fmt: ## Format the code and apply safe lint fixes
-	$(COMPOSE) --profile test run --rm --build -v "$(CURDIR)":/app test \
+	$(COMPOSE) --progress quiet --profile test run --rm --build -v "$(CURDIR)":/app test \
 		sh -c "ruff format . && ruff check --fix ."
 
 lock: ## Re-resolve dependencies into uv.lock
