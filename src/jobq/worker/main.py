@@ -7,6 +7,7 @@ from jobq.config import Settings
 from jobq.handlers.registry import load_registry
 from jobq.observability.logging import configure_logging
 from jobq.store.postgres import PostgresJobStore
+from jobq.worker.health import start_health_server
 from jobq.worker.runner import Worker
 
 
@@ -22,12 +23,19 @@ async def run(settings: Settings) -> None:
     loop = asyncio.get_running_loop()
     for signum in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(signum, worker.stop)
+    health = (
+        await start_health_server(settings.worker_health_port)
+        if settings.worker_health_port
+        else None
+    )
     # Do not wait for the database: the worker keeps polling until it is reachable.
     await store.open()
     try:
         await worker.run()
     finally:
         await store.close()
+        if health is not None:
+            health.close()
 
 
 def main() -> None:

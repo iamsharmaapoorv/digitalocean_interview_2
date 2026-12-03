@@ -56,6 +56,10 @@ class JobQueue(Protocol):
         self, next_tick: Callable[[str, datetime], datetime], limit: int = 100
     ) -> int: ...
 
+    async def heartbeat(self, worker_id: str, concurrency: int, in_flight: int) -> None: ...
+
+    async def remove_worker(self, worker_id: str) -> None: ...
+
 
 def new_worker_id() -> str:
     """Unique per process, and readable enough to trace a job back to a container."""
@@ -106,6 +110,7 @@ class Worker:
             for chore in chores:
                 chore.cancel()
             await asyncio.gather(*chores, return_exceptions=True)
+        await self._deregister()
         logger.info("worker_stopped", extra={"worker_id": self.worker_id})
 
     # -- claiming -------------------------------------------------------------------
@@ -257,11 +262,24 @@ class Worker:
                 self._settings.worker_schedule_interval_seconds,
                 self._enqueue_due_schedules,
             ),
+            ("heartbeat", self._settings.worker_heartbeat_interval_seconds, self._heartbeat),
         ]
         return [
             run_periodically(name, interval, action, self._stop, self._rng)
             for name, interval, action in schedule
         ]
+
+    async def _heartbeat(self) -> None:
+        await self._queue.heartbeat(
+            self.worker_id, self._settings.worker_concurrency, self.in_flight
+        )
+
+    async def _deregister(self) -> None:
+        """Best effort: if this fails the row simply ages out."""
+        try:
+            await self._queue.remove_worker(self.worker_id)
+        except Exception:
+            logger.warning("deregister_failed", extra={"worker_id": self.worker_id}, exc_info=True)
 
     async def _enqueue_due_schedules(self) -> None:
         enqueued = await self._queue.enqueue_due_schedules(next_tick)

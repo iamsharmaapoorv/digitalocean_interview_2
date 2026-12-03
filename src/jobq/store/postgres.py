@@ -25,7 +25,9 @@ from jobq.domain.models import (
     JobStatus,
     NewJob,
     NewSchedule,
+    Percentiles,
     QueueDepth,
+    QueueStats,
     RetryPolicy,
     Schedule,
 )
@@ -217,6 +219,50 @@ WHERE d.requeued_at IS NULL
   AND (%(before)s::bigint IS NULL OR d.id < %(before)s)
 ORDER BY d.id DESC
 LIMIT %(limit)s
+"""
+
+# Workers that crashed never remove their row, so each heartbeat also sweeps rows that
+# have been silent for a long time.
+_HEARTBEAT: LiteralString = """
+WITH swept AS (
+    DELETE FROM workers WHERE last_heartbeat_at < now() - interval '10 minutes'
+)
+INSERT INTO workers (worker_id, concurrency, in_flight)
+VALUES (%(worker_id)s, %(concurrency)s, %(in_flight)s)
+ON CONFLICT (worker_id) DO UPDATE
+SET concurrency = EXCLUDED.concurrency, in_flight = EXCLUDED.in_flight,
+    last_heartbeat_at = now()
+"""
+
+_STATS: LiteralString = """
+WITH recent_attempts AS (
+    SELECT outcome, stale_settle,
+           extract(epoch FROM finished_at - started_at)::float8 AS run_seconds,
+           extract(epoch FROM started_at - eligible_at)::float8 AS wait_seconds
+    FROM job_attempts
+    WHERE finished_at > now() - make_interval(secs => %(window)s)
+), recent_successes AS (
+    SELECT extract(epoch FROM finished_at - scheduled_for)::float8 AS latency_seconds
+    FROM jobs
+    WHERE status = 'succeeded' AND finished_at > now() - make_interval(secs => %(window)s)
+)
+SELECT
+    (SELECT count(*) FROM workers
+      WHERE last_heartbeat_at > now() - make_interval(secs => %(worker_ttl)s)) AS workers,
+    (SELECT COALESCE(sum(concurrency), 0) FROM workers
+      WHERE last_heartbeat_at > now() - make_interval(secs => %(worker_ttl)s)) AS worker_slots,
+    (SELECT COALESCE(jsonb_object_agg(outcome, n), '{}'::jsonb)
+       FROM (SELECT outcome, count(*) AS n FROM recent_attempts GROUP BY outcome) o) AS attempts,
+    (SELECT count(*) FROM recent_attempts WHERE stale_settle) AS stale_settles,
+    (SELECT count(*) FROM recent_successes) AS jobs_succeeded,
+    (SELECT count(*) FROM dead_letters
+      WHERE dead_lettered_at > now() - make_interval(secs => %(window)s)) AS jobs_dead_lettered,
+    (SELECT percentile_cont(ARRAY[0.5, 0.95]) WITHIN GROUP (ORDER BY latency_seconds)
+       FROM recent_successes) AS latency,
+    (SELECT percentile_cont(ARRAY[0.5, 0.95]) WITHIN GROUP (ORDER BY wait_seconds)
+       FROM recent_attempts) AS queue_wait,
+    (SELECT percentile_cont(ARRAY[0.5, 0.95]) WITHIN GROUP (ORDER BY run_seconds)
+       FROM recent_attempts) AS run_time
 """
 
 _INSERT_SCHEDULE: LiteralString = """
@@ -489,6 +535,42 @@ class PostgresJobStore:
         async with self._cursor() as cur:
             await cur.execute("UPDATE queue_control SET paused = %s, updated_at = now()", (paused,))
 
+    # -- observability --------------------------------------------------------------
+
+    async def heartbeat(self, worker_id: str, concurrency: int, in_flight: int) -> None:
+        """Record that a worker is alive and how busy it is."""
+        params = {"worker_id": worker_id, "concurrency": concurrency, "in_flight": in_flight}
+        async with self._cursor() as cur:
+            await cur.execute(_HEARTBEAT, params)
+
+    async def remove_worker(self, worker_id: str) -> None:
+        """Forget a worker that is shutting down, so its slots stop counting at once."""
+        async with self._cursor() as cur:
+            await cur.execute("DELETE FROM workers WHERE worker_id = %s", (worker_id,))
+
+    async def stats(self, window_seconds: float, worker_ttl_seconds: float) -> QueueStats:
+        """Queue health computed from the database, so every API instance reports the
+        same numbers. A worker counts as alive if it sent a heartbeat within
+        `worker_ttl_seconds`."""
+        depth = await self.depth()
+        async with self._cursor() as cur:
+            await cur.execute(_STATS, {"window": window_seconds, "worker_ttl": worker_ttl_seconds})
+            row = await cur.fetchone()
+        assert row is not None
+        return QueueStats(
+            window_seconds=window_seconds,
+            depth=depth,
+            workers=row["workers"],
+            worker_slots=row["worker_slots"],
+            attempts={outcome: row["attempts"].get(outcome.value, 0) for outcome in AttemptOutcome},
+            stale_settles=row["stale_settles"],
+            jobs_succeeded=row["jobs_succeeded"],
+            jobs_dead_lettered=row["jobs_dead_lettered"],
+            latency=_percentiles(row["latency"]),
+            queue_wait=_percentiles(row["queue_wait"]),
+            run_time=_percentiles(row["run_time"]),
+        )
+
     # -- recurring jobs -------------------------------------------------------------
 
     async def create_schedule(self, new: NewSchedule, next_run_at: datetime) -> Schedule | None:
@@ -628,6 +710,11 @@ class PostgresJobStore:
 
 def _lease_params(job: Job) -> dict[str, Any]:
     return {"job_id": job.id, "worker_id": job.locked_by, "attempt": job.attempt}
+
+
+def _percentiles(values: list[float] | None) -> Percentiles | None:
+    """percentile_cont over no rows yields NULL."""
+    return Percentiles(p50=values[0], p95=values[1]) if values else None
 
 
 def _schedule_from_row(row: Mapping[str, Any]) -> Schedule:

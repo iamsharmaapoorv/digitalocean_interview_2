@@ -8,13 +8,16 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validato
 
 from jobq.domain.cron import next_tick
 from jobq.domain.models import (
+    AttemptOutcome,
     DeadLetterEntry,
     DeadLetterReason,
     Job,
     JobStatus,
     NewJob,
     NewSchedule,
+    Percentiles,
     QueueDepth,
+    QueueStats,
     RetryPolicy,
     Schedule,
 )
@@ -244,4 +247,62 @@ class ScheduleResponse(BaseModel):
             max_retries=schedule.retry.max_retries,
             timeout_seconds=schedule.timeout_seconds,
             backoff=Backoff.from_policy(schedule.retry),
+        )
+
+
+class PercentilesResponse(BaseModel):
+    p50: float
+    p95: float
+
+
+class WorkersResponse(BaseModel):
+    count: int = Field(description="Workers that sent a heartbeat recently.")
+    slots: int = Field(description="Jobs those workers can run at once.")
+    utilization: float = Field(description="Share of slots running a job, from 0 to 1.")
+
+
+class QueueStatsResponse(BaseModel):
+    window_seconds: float = Field(description="Period the activity figures below cover.")
+    depth: QueueDepthResponse
+    workers: WorkersResponse
+    attempts: dict[AttemptOutcome, int] = Field(description="Attempts ended, by outcome.")
+    stale_settles: int = Field(
+        description="Results rejected because the lease was lost: duplicate executions."
+    )
+    jobs_succeeded: int
+    jobs_dead_lettered: int
+    dead_letter_ratio: float = Field(description="dead-lettered / (succeeded + dead-lettered)")
+    latency_seconds: PercentilesResponse | None = Field(
+        description="From when a job was due until it succeeded. Null if none finished."
+    )
+    queue_wait_seconds: PercentilesResponse | None = Field(
+        description="How long an attempt waited for a worker."
+    )
+    run_seconds: PercentilesResponse | None = Field(
+        description="How long an attempt spent in its handler."
+    )
+
+    @classmethod
+    def from_stats(cls, stats: QueueStats) -> Self:
+        def seconds(percentiles: Percentiles | None) -> PercentilesResponse | None:
+            if percentiles is None:
+                return None
+            return PercentilesResponse(p50=round(percentiles.p50, 4), p95=round(percentiles.p95, 4))
+
+        return cls(
+            window_seconds=stats.window_seconds,
+            depth=QueueDepthResponse.from_depth(stats.depth),
+            workers=WorkersResponse(
+                count=stats.workers,
+                slots=stats.worker_slots,
+                utilization=round(stats.worker_utilization, 4),
+            ),
+            attempts=stats.attempts,
+            stale_settles=stats.stale_settles,
+            jobs_succeeded=stats.jobs_succeeded,
+            jobs_dead_lettered=stats.jobs_dead_lettered,
+            dead_letter_ratio=round(stats.dead_letter_ratio, 4),
+            latency_seconds=seconds(stats.latency),
+            queue_wait_seconds=seconds(stats.queue_wait),
+            run_seconds=seconds(stats.run_time),
         )

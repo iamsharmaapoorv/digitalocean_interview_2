@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from jobq.api.routes import dead_letters, health, jobs, queue, schedules
+from jobq.api.routes import dead_letters, health, jobs, metrics, queue, schedules
 from jobq.config import Settings
 from jobq.handlers.registry import HandlerRegistry
 from jobq.store.postgres import PostgresJobStore
@@ -38,6 +38,6 @@ def create_app(settings: Settings, store: PostgresJobStore, registry: HandlerReg
     app.state.settings = settings
     app.state.store = store
     app.state.registry = registry
-    for module in (health, jobs, queue, dead_letters, schedules):
+    for module in (health, jobs, queue, dead_letters, schedules, metrics):
         app.include_router(module.router)
     return app

@@ -147,6 +147,48 @@ class QueueDepth:
 
 
 @dataclass(frozen=True)
+class Percentiles:
+    """Median and 95th percentile of a duration, in seconds."""
+
+    p50: float
+    p95: float
+
+
+@dataclass(frozen=True)
+class QueueStats:
+    """Health of the queue: a snapshot of now, plus activity over the last `window_seconds`."""
+
+    window_seconds: float
+    depth: QueueDepth
+    # Workers that sent a heartbeat recently, and the jobs they can run at once.
+    workers: int
+    worker_slots: int
+    # Attempts that ended in the window, by outcome.
+    attempts: dict[AttemptOutcome, int]
+    # Results that arrived after the lease was lost: detected duplicate executions.
+    stale_settles: int
+    jobs_succeeded: int
+    jobs_dead_lettered: int
+    # None when nothing finished in the window.
+    latency: Percentiles | None  # from the time a job was due to its success
+    queue_wait: Percentiles | None  # from eligible to claimed, per attempt
+    run_time: Percentiles | None  # handler duration, per attempt
+
+    @property
+    def worker_utilization(self) -> float:
+        """Share of worker slots that are running a job, from 0 to 1."""
+        if self.worker_slots == 0:
+            return 0.0
+        return min(1.0, self.depth.running / self.worker_slots)
+
+    @property
+    def dead_letter_ratio(self) -> float:
+        """Share of the jobs that finished in the window which were dead-lettered."""
+        finished = self.jobs_succeeded + self.jobs_dead_lettered
+        return self.jobs_dead_lettered / finished if finished else 0.0
+
+
+@dataclass(frozen=True)
 class DeadLetterEntry:
     """An entry in the dead-letter store, with the job it belongs to."""
 

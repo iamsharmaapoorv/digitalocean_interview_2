@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     # Comma-separated modules that register job handlers. Loaded by the API and the workers.
     handler_modules: str = "jobq.handlers.builtin"
+    # How often each worker reports that it is alive. Read by the API as well: a worker
+    # that has been silent for three intervals no longer counts towards capacity.
+    worker_heartbeat_interval_seconds: float = Field(default=10.0, gt=0)
 
     # -- API ------------------------------------------------------------------------
     # Shared secret that callers send in the X-API-Key header. Required by the API only.
@@ -28,6 +31,8 @@ class Settings(BaseSettings):
     api_db_acquire_timeout_seconds: float = Field(default=2.0, gt=0)
     # Largest request body accepted, which bounds the size of a job payload.
     max_body_bytes: int = Field(default=256 * 1024, ge=1)
+    # Period covered by the latency percentiles and rates in /metrics.
+    stats_window_seconds: float = Field(default=300.0, gt=0)
 
     # -- Worker ---------------------------------------------------------------------
     # Jobs one worker process runs at the same time.
@@ -47,6 +52,12 @@ class Settings(BaseSettings):
     worker_schedule_interval_seconds: float = Field(default=5.0, gt=0)
     worker_db_pool_size: int = Field(default=4, ge=1)
     worker_db_acquire_timeout_seconds: float = Field(default=10.0, gt=0)
+    # Port of the worker's liveness endpoint, probed by the platform. 0 turns it off.
+    worker_health_port: int = Field(default=8081, ge=0)
+
+    @property
+    def worker_ttl_seconds(self) -> float:
+        return 3 * self.worker_heartbeat_interval_seconds
 
     @property
     def handler_module_names(self) -> list[str]:
