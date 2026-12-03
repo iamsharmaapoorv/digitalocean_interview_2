@@ -5,7 +5,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
 
-from jobq.api.deps import StoreDep, require_api_key
+from jobq.api.deps import DepthDep, StoreDep, require_api_key
 from jobq.api.schemas import DrainResponse, PauseResponse, QueueDepthResponse
 
 logger = logging.getLogger(__name__)
@@ -13,9 +13,9 @@ router = APIRouter(prefix="/v1/queue", tags=["queue"], dependencies=[Depends(req
 
 
 @router.get("/depth", response_model=QueueDepthResponse)
-async def queue_depth(store: StoreDep) -> QueueDepthResponse:
+async def queue_depth(depth: DepthDep) -> QueueDepthResponse:
     """How much work is waiting, running and dead-lettered."""
-    return QueueDepthResponse.from_depth(await store.depth())
+    return QueueDepthResponse.from_depth(depth)
 
 
 @router.post("/drain", response_model=DrainResponse)

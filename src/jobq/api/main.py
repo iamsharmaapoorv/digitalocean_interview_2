@@ -15,6 +15,7 @@ def build_app(settings: Settings) -> FastAPI:
         settings.database_url,
         pool_size=settings.api_db_pool_size,
         acquire_timeout_seconds=settings.api_db_acquire_timeout_seconds,
+        max_waiting=settings.api_db_max_waiting,
     )
     return create_app(settings, store, load_registry(settings.handler_module_names))
 

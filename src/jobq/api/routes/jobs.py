@@ -5,7 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Response, status
 
-from jobq.api.deps import RegistryDep, StoreDep, require_api_key
+from jobq.api.deps import DepthDep, RegistryDep, SettingsDep, StoreDep, require_api_key
 from jobq.api.schemas import JobResponse, SubmitJobRequest
 from jobq.domain.models import JobStatus
 
@@ -20,6 +20,8 @@ async def submit_job(
     response: Response,
     store: StoreDep,
     registry: RegistryDep,
+    settings: SettingsDep,
+    depth: DepthDep,
     idempotency_key: Annotated[str | None, Header(min_length=1, max_length=255)] = None,
 ) -> JobResponse:
     """Accept a job and return immediately.
@@ -27,11 +29,21 @@ async def submit_job(
     The job is committed to Postgres before this responds, so a 202 means the job will
     not be lost. Execution happens later, on a worker. Send an `Idempotency-Key` header
     to make a retried submit return the original job instead of creating a second one.
+
+    Answers 429 with `Retry-After` while the queue holds JOBQ_MAX_PENDING jobs or more.
     """
     if body.type not in registry:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"unknown job type {body.type!r}; known types: {registry.types()}",
+        )
+    if settings.max_pending and depth.pending >= settings.max_pending:
+        # Load shedding. Saying no early keeps the backlog, and so the wait of every
+        # job already accepted, bounded. The depth is cached, so this costs no query.
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"the queue is full ({depth.pending} jobs pending); retry later",
+            headers={"Retry-After": str(settings.retry_after_seconds)},
         )
     job, created = await store.enqueue(body.to_new_job(idempotency_key))
     response.headers["Location"] = f"/v1/jobs/{job.id}"

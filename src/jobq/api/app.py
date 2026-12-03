@@ -5,6 +5,8 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from jobq.api.cache import TtlCache
+from jobq.api.errors import install_error_handlers
 from jobq.api.routes import dead_letters, health, jobs, metrics, queue, schedules
 from jobq.config import Settings
 from jobq.handlers.registry import HandlerRegistry
@@ -38,6 +40,14 @@ def create_app(settings: Settings, store: PostgresJobStore, registry: HandlerReg
     app.state.settings = settings
     app.state.store = store
     app.state.registry = registry
+    # Depth and stats are read on hot paths (every submit, every health probe), so they
+    # are cached briefly: a spike of requests must not become a spike of COUNT queries.
+    app.state.depth = TtlCache(store.depth, settings.depth_cache_seconds)
+    app.state.stats = TtlCache(
+        lambda: store.stats(settings.stats_window_seconds, settings.worker_ttl_seconds),
+        settings.stats_cache_seconds,
+    )
+    install_error_handlers(app, settings.retry_after_seconds)
     for module in (health, jobs, queue, dead_letters, schedules, metrics):
         app.include_router(module.router)
     return app

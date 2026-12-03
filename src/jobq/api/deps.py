@@ -6,7 +6,9 @@ from typing import Annotated
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import APIKeyHeader
 
+from jobq.api.cache import TtlCache
 from jobq.config import Settings
+from jobq.domain.models import QueueDepth, QueueStats
 from jobq.handlers.registry import HandlerRegistry
 from jobq.store.postgres import PostgresJobStore
 
@@ -26,9 +28,23 @@ def get_registry(request: Request) -> HandlerRegistry:
     return registry
 
 
+async def get_depth(request: Request) -> QueueDepth:
+    """Queue depth, at most JOBQ_DEPTH_CACHE_SECONDS old."""
+    cache: TtlCache[QueueDepth] = request.app.state.depth
+    return await cache.get()
+
+
+async def get_stats(request: Request) -> QueueStats:
+    """Queue statistics, at most JOBQ_STATS_CACHE_SECONDS old."""
+    cache: TtlCache[QueueStats] = request.app.state.stats
+    return await cache.get()
+
+
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 StoreDep = Annotated[PostgresJobStore, Depends(get_store)]
 RegistryDep = Annotated[HandlerRegistry, Depends(get_registry)]
+DepthDep = Annotated[QueueDepth, Depends(get_depth)]
+StatsDep = Annotated[QueueStats, Depends(get_stats)]
 
 _api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 

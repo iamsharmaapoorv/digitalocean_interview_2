@@ -317,8 +317,20 @@ class PostgresJobStore:
         self._pool = pool
 
     @classmethod
-    def from_url(cls, database_url: str, *, pool_size: int, acquire_timeout_seconds: float) -> Self:
+    def from_url(
+        cls,
+        database_url: str,
+        *,
+        pool_size: int,
+        acquire_timeout_seconds: float,
+        max_waiting: int = 0,
+    ) -> Self:
         """Build a store with its own bounded connection pool. Call `open` before use.
+
+        The pool is what protects Postgres during a spike: at most `pool_size`
+        connections, callers wait at most `acquire_timeout_seconds` for one, and at
+        most `max_waiting` callers wait at all (0 means no limit). Past those bounds
+        the pool raises instead of queueing.
 
         Connections run in autocommit mode and never use server-side prepared
         statements, which keeps every query compatible with PgBouncer transaction pooling.
@@ -327,6 +339,7 @@ class PostgresJobStore:
             database_url,
             min_size=1,
             max_size=pool_size,
+            max_waiting=max_waiting,
             timeout=acquire_timeout_seconds,
             kwargs={"autocommit": True, "prepare_threshold": None},
             open=False,

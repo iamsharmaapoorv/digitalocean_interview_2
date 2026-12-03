@@ -31,8 +31,20 @@ class Settings(BaseSettings):
     api_db_acquire_timeout_seconds: float = Field(default=2.0, gt=0)
     # Largest request body accepted, which bounds the size of a job payload.
     max_body_bytes: int = Field(default=256 * 1024, ge=1)
+    # Requests allowed to wait for a connection. Beyond this the API answers 503 at once
+    # rather than letting requests pile up behind a saturated database.
+    api_db_max_waiting: int = Field(default=100, ge=0)
     # Period covered by the latency percentiles and rates in /metrics.
     stats_window_seconds: float = Field(default=300.0, gt=0)
+    # Submissions are refused with 429 while this many jobs are waiting. 0 = no limit.
+    max_pending: int = Field(default=10_000, ge=0)
+    # Sent as Retry-After with 429 and 503 responses.
+    retry_after_seconds: int = Field(default=5, ge=1)
+    # How stale the depth used for admission control and health checks may be.
+    depth_cache_seconds: float = Field(default=1.0, ge=0)
+    stats_cache_seconds: float = Field(default=5.0, ge=0)
+    # /healthz/backlog fails when the oldest ready job has waited longer than this.
+    backlog_max_age_seconds: float = Field(default=60.0, gt=0)
 
     # -- Worker ---------------------------------------------------------------------
     # Jobs one worker process runs at the same time.

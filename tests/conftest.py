@@ -90,7 +90,14 @@ def registry() -> HandlerRegistry:
 
 @pytest.fixture
 def settings(database_url: str) -> Settings:
-    return Settings(database_url=database_url, api_key=SecretStr(API_KEY), max_body_bytes=4096)
+    # Caching is off so that a test sees its own writes; test_spike_controls turns it on.
+    return Settings(
+        database_url=database_url,
+        api_key=SecretStr(API_KEY),
+        max_body_bytes=4096,
+        depth_cache_seconds=0,
+        stats_cache_seconds=0,
+    )
 
 
 @pytest.fixture
