@@ -149,9 +149,13 @@ SELECT count(*) AS settled FROM settled
 """
 )
 
+# A lease is only ever taken away by the reaper, so a rejected result for an attempt that
+# the reaper closed means the handler ran to the end after the job was handed to someone
+# else: a detected duplicate execution.
 _MARK_STALE_SETTLE: LiteralString = """
 UPDATE job_attempts SET stale_settle = true
 WHERE job_id = %(job_id)s AND attempt = %(attempt)s AND worker_id = %(worker_id)s
+  AND outcome = 'lease_expired'
 """
 
 _CANCEL: LiteralString = """

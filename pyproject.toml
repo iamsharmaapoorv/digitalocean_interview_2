@@ -18,6 +18,7 @@ dependencies = [
 [project.scripts]
 jobq-api = "jobq.api.main:main"
 jobq-migrate = "jobq.store.migrate:main"
+jobq-worker = "jobq.worker.main:main"
 
 [dependency-groups]
 dev = [

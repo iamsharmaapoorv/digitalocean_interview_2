@@ -48,6 +48,19 @@ services:
     restart: unless-stopped
     command: ["jobq-api"]
 
+  # Scale independently of the API: docker compose up -d --scale worker=3
+  worker:
+    image: jobq:local
+    environment:
+      JOBQ_DATABASE_URL: postgresql://jobq:jobq@postgres:5432/jobq
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    # Longer than JOBQ_WORKER_SHUTDOWN_GRACE_SECONDS, so running jobs can finish.
+    stop_grace_period: 40s
+    command: ["jobq-worker"]
+
   # Runs the test suite against a separate database on the same Postgres server.
   test:
     profiles: ["test"]
