@@ -51,7 +51,14 @@ services:
     http_port: 8080
     # The smallest size that is allowed to run more than one instance.
     instance_size_slug: apps-s-1vcpu-1gb
-    instance_count: 2
+    # The API scales on request load. Two instances at rest, so that one can fail or be
+    # replaced during a deployment without an outage.
+    autoscaling:
+      min_instance_count: 2
+      max_instance_count: 4
+      metrics:
+        requests_per_second:
+          per_instance: 50
     envs:
       - key: JOBQ_API_KEY
         scope: RUN_TIME
@@ -103,7 +110,10 @@ workers:
     dockerfile_path: Dockerfile
     run_command: jobq-worker
     instance_size_slug: apps-s-1vcpu-1gb
-    instance_count: 1
+    # Workers scale on queue backlog, between 1 and 4: .github/workflows/autoscale.yml
+    # changes this number on the live app, and the deploy job writes the live value
+    # back here before deploying, so a deployment never undoes a scale-up.
+    instance_count: 1 # worker-count
     envs:
       - key: JOBQ_WORKER_CONCURRENCY
         scope: RUN_TIME

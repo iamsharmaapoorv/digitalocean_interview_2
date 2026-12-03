@@ -1,0 +1,36 @@
+name: Autoscale workers
+
+# Scales the worker component on queue backlog, independently of the API tier.
+# GitHub runs scheduled workflows on a best-effort basis: a run can start minutes late
+# under load. The queue absorbs the wait, and the 429 admission limit bounds it.
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Print the decision without applying it
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: autoscale
+  cancel-in-progress: false
+
+jobs:
+  scale:
+    name: Scale workers to the backlog
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Decide and apply the worker count
+        env:
+          DIGITALOCEAN_ACCESS_TOKEN: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
+          JOBQ_API_KEY: ${{ secrets.JOBQ_API_KEY }}
+          DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
+          PYTHONPATH: src
+        run: python3 scripts/autoscale.py

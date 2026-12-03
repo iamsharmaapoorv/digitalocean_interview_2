@@ -66,6 +66,16 @@ jobs:
       # the workflow of an older commit.
       - name: Point the release branch at the tested commit
         run: git push --force origin "$GITHUB_SHA:refs/heads/release"
+      - name: Keep the worker count chosen by the autoscaler
+        env:
+          DIGITALOCEAN_ACCESS_TOKEN: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
+        run: |
+          count=$(curl -fsS -H "Authorization: Bearer $DIGITALOCEAN_ACCESS_TOKEN" \
+            "https://api.digitalocean.com/v2/apps?per_page=200" |
+            jq -r '[.apps[]? | select(.spec.name == "apoorv-jobq") | .spec.workers[]?
+                    | select(.name == "worker") | .instance_count][0] // 1')
+          sed -i -E "s/^( +instance_count: )[0-9]+( # worker-count)/\1${count}\2/" .do/app.yaml
+          grep -n "worker-count" .do/app.yaml
       # Creates the app on first run and updates it afterwards. App Platform builds the
       # image, runs the migrate job, then replaces instances one by one, and keeps the
       # previous deployment if the new one fails its health checks.

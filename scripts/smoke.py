@@ -7,6 +7,8 @@ That makes it a deploy gate: it proves the API, the database and at least one wo
 work together. Uses only the standard library, so it runs anywhere Python does.
 """
 
+from __future__ import annotations  # keeps the script runnable on older Pythons
+
 import json
 import os
 import sys
